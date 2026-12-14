@@ -1,13 +1,33 @@
 const base = new URL("./", self.location.href);
 const family = "abv-volgodonsk:" + base.pathname + ":";
-const cacheName = family + "abv-2026-12-08-r1";
+const cacheName = family + "abv-3-1";
 const shell = new URL("index.html", base).href;
 const urls = [
-  "assets/app.js",
-  "assets/school.js",
+  "assets/app.js?v=abv3-1",
+  "assets/school.js?v=abv3-1",
+  "assets/admin.js",
+  "assets/demo.js",
+  "assets/dialogs.js",
+  "assets/excel.js",
+  "assets/personal.js",
+  "assets/ui.js",
+  "assets/workbook.js",
+  "assets/xlsx.full.min.js",
   "assets/runtime.js",
   "assets/base.css",
-  "assets/interface.css",
+  "assets/interface.css?v=abv3-1",
+  "assets/fonts/golos-text-cyrillic-400-normal.woff2",
+  "assets/fonts/golos-text-cyrillic-500-normal.woff2",
+  "assets/fonts/golos-text-cyrillic-600-normal.woff2",
+  "assets/fonts/golos-text-cyrillic-700-normal.woff2",
+  "assets/fonts/golos-text-latin-400-normal.woff2",
+  "assets/fonts/golos-text-latin-500-normal.woff2",
+  "assets/fonts/golos-text-latin-600-normal.woff2",
+  "assets/fonts/golos-text-latin-700-normal.woff2",
+  "assets/fonts/ibm-plex-mono-cyrillic-500-normal.woff2",
+  "assets/fonts/ibm-plex-mono-latin-500-normal.woff2",
+  "assets/fonts/manrope-cyrillic-700-normal.woff2",
+  "assets/fonts/manrope-latin-700-normal.woff2",
   "assets/inter-cyrillic-wght-normal-DqGufNeO.woff2",
   "assets/inter-latin-wght-normal-Dx4kXJAl.woff2",
   "icon-192.png",

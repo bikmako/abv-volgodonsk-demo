@@ -1,4 +1,5 @@
 import { ReactInterop } from "./runtime.js";
+import { upgradeDemo } from "./demo.js";
 
 const Mh = (c) => {
     let o;
@@ -97,35 +98,95 @@ const weekday = (c) => new Date(c + "T12:00:00").getDay(),
     instructor: "Инструктор",
   };
 
-function studentBalance(c, o) {
-  const h = c.students.find((q) => q.id === o),
-    f = c.payments.filter((q) => q.student === o),
-    r = f.filter((q) => q.type === "Доп. занятия"),
-    m = f.reduce((q, w) => q + w.amount, 0),
-    b = h.fee + r.reduce((q, w) => q + w.amount, 0),
-    v = h.hours + r.reduce((q, w) => q + w.hours, 0),
-    p =
-      c.slots
-        .filter((q) => q.student === o && q.status === "done")
-        .reduce((q, w) => q + (w.actual ?? w.minutes), 0) / 60,
-    y = Math.max(0, Math.round((b - m) * 100) / 100),
-    N = f.filter((q) => q.type === "Договор").reduce((q, w) => q + w.amount, 0),
-    M = Math.max(0, Math.round((N - (h.planPaid ?? N)) * 100)),
-    S = Math.max(1, Math.round(h.installment * 100)),
-    Y = addDays(h.due, Math.floor(M / S) * 30),
-    _ = Math.min(y, (S - (M % S)) / 100);
+function completedMinutes(state, studentId) {
+  return state.slots
+    .filter((slot) => slot.student === studentId && slot.status === "done")
+    .reduce((sum, slot) => sum + (slot.actual ?? slot.minutes), 0);
+}
+
+function installmentRows(student, contractPaid) {
+  let available = Math.round(contractPaid * 100);
+  return (student.paymentPlan ?? [])
+    .slice()
+    .sort((a, b) => a.day.localeCompare(b.day))
+    .map((item) => {
+      const expected = Math.round(item.amount * 100);
+      const paid = Math.min(expected, available);
+      available -= paid;
+      return { ...item, paid: paid / 100, left: (expected - paid) / 100 };
+    });
+}
+
+function studentBalance(state, id) {
+  const student = state.students.find((person) => person.id === id);
+  const payments = state.payments.filter((payment) => payment.student === id);
+  const extras = payments.filter((payment) => payment.type === "Доп. занятия");
+  const paid = payments.reduce((sum, payment) => sum + payment.amount, 0);
+  const fee = student.fee + extras.reduce((sum, payment) => sum + payment.amount, 0);
+  const totalMinutes = Math.round((student.hours + extras.reduce((sum, payment) => sum + payment.hours, 0)) * 60);
+  const completed = completedMinutes(state, id);
+  const opening = student.hourOpening;
+  const leftMinutes = opening
+    ? opening.minutes + (totalMinutes - opening.totalMinutes) - (completed - opening.completedMinutes)
+    : totalMinutes - completed;
+  const debt = Math.max(0, Math.round((fee - paid) * 100) / 100);
+  const contractPaid = payments.filter((payment) => payment.type === "Договор").reduce((sum, payment) => sum + payment.amount, 0);
+  const installments = installmentRows(student, contractPaid);
+  const next = installments.find((item) => item.left > 0);
+  const legacyPaid = Math.max(0, Math.round((contractPaid - (student.planPaid ?? contractPaid)) * 100));
+  const legacyAmount = Math.max(1, Math.round(student.installment * 100));
+  const due = installments.length
+    ? next?.day ?? ""
+    : addDays(student.due, Math.floor(legacyPaid / legacyAmount) * 30);
+  const nextAmount = Math.min(debt, installments.length ? next?.left ?? 0 : (legacyAmount - legacyPaid % legacyAmount) / 100);
+  const overdueAmount = installments.length
+    ? Math.min(debt, installments.filter((item) => item.day < state.today).reduce((sum, item) => sum + item.left, 0))
+    : due < state.today ? nextAmount : 0;
   return {
-    paid: m,
-    fee: b,
-    debt: y,
-    due: Y,
-    nextAmount: _,
-    used: p,
-    total: v,
-    left: v - p,
-    extra: v - h.hours,
-    overdue: y > 0 && Y < c.today,
+    paid, fee, debt, due, nextAmount, overdueAmount, installments,
+    used: (totalMinutes - leftMinutes) / 60,
+    usedMinutes: totalMinutes - leftMinutes,
+    total: totalMinutes / 60,
+    totalMinutes,
+    left: leftMinutes / 60,
+    leftMinutes,
+    extra: totalMinutes / 60 - student.hours,
+    overdue: overdueAmount > 0,
   };
+}
+
+function setHourOpening(state, id, minutes, day) {
+  const student = activeStudent(state, id);
+  const balance = studentBalance(state, id);
+  requireRule(validDay(day) && day <= state.today, "Выберите текущую или прошлую дату остатка");
+  requireRule(!student.hourOpening || day >= student.hourOpening.day, "Уже учтён более свежий остаток");
+  const totalAtCut = Math.round((student.hours + state.payments.filter((payment) => payment.student === id && payment.type === "Доп. занятия" && payment.day <= day).reduce((sum, payment) => sum + payment.hours, 0)) * 60);
+  requireRule(Number.isInteger(minutes) && minutes >= 0 && minutes <= totalAtCut, "Остаток должен быть в пределах часов договора");
+  const completedAtCut = state.slots.filter((slot) => slot.student === id && slot.status === "done" && slot.day <= day).reduce((sum, slot) => sum + (slot.actual ?? slot.minutes), 0);
+  const currentMinutes = minutes + balance.totalMinutes - totalAtCut - (completedMinutes(state, id) - completedAtCut);
+  const reserved = state.slots.filter((slot) => slot.student === id && ["booked", "started"].includes(slot.status)).reduce((sum, slot) => sum + slot.minutes, 0);
+  requireRule(currentMinutes >= reserved, "Остаток меньше уже забронированных минут или проведённых занятий");
+  student.hourOpening = { day, minutes, totalMinutes: totalAtCut, completedMinutes: completedAtCut };
+}
+
+function changeInstallment(state, studentId, installmentId, day) {
+  const student = activeStudent(state, studentId);
+  requireRule(validDay(day), "Выберите корректную дату взноса");
+  const balance = studentBalance(state, studentId);
+  requireRule(balance.debt > 0, "Договор уже оплачен");
+  if (balance.installments.length) {
+    const item = balance.installments.find((entry) => entry.id === installmentId);
+    requireRule(item?.paid === 0, "Изменить срок можно у неоплаченного взноса");
+    const others = balance.installments.filter((entry) => entry.id !== installmentId);
+    const previous = others.findLast((entry) => entry.day <= item.day);
+    const following = others.find((entry) => entry.day > item.day);
+    requireRule((!previous || day > previous.day) && (!following || day < following.day), "Срок должен оставаться между соседними взносами");
+    student.paymentPlan.find((entry) => entry.id === installmentId).day = day;
+  } else {
+    student.due = day;
+    student.planPaid = state.payments.filter((payment) => payment.student === studentId && payment.type === "Договор").reduce((sum, payment) => sum + payment.amount, 0);
+  }
+  addNotice(state, studentId, "Изменён срок взноса · " + formatDate(day));
 }
 
 function instructorLoad(c, o, h = c.today, f = addDays(h, 6)) {
@@ -175,59 +236,89 @@ function activeStudent(c, o) {
   return (requireRule(h, "Выберите активного ученика"), h);
 }
 
-function validateSlot(c, o, h = []) {
-  const f = c.instructors.find((v) => v.id === o.instructor && v.active);
-  (requireRule(f, "Инструктор недоступен"),
-    requireRule(
-      /^\d{4}-\d\d-\d\d$/.test(o.day) && o.day >= c.today,
-      "Выберите сегодняшнюю или будущую дату",
-    ));
-  const r = minutesOfDay(o.at),
-    m = r + o.minutes;
-  (requireRule(
-    Number.isInteger(o.minutes) && o.minutes >= 15 && o.minutes <= 480,
-    "Продолжительность — от 15 до 480 минут",
-  ),
-    requireRule(
-      f.days.includes(weekday(o.day)) &&
-        r >= minutesOfDay(f.start) &&
-        m <= minutesOfDay(f.end),
-      "Время вне рабочего графика инструктора",
-    ));
-  const b = c.slots.filter(
-    (v) =>
-      !h.includes(v.id) &&
-      v.day === o.day &&
-      minutesOfDay(v.at) < m &&
-      minutesOfDay(v.at) + v.minutes > r,
+function validDay(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? "")) return false;
+  const date = new Date(day + "T12:00:00Z");
+  return Number.isFinite(+date) && date.toISOString().slice(0, 10) === day;
+}
+
+function clockTime(value) {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(value ?? "");
+}
+
+function workingHours(instructor, day) {
+  const override = instructor.exceptions?.find((item) => item.day === day);
+  if (override) return override.closed ? null : override;
+  return instructor.days.includes(weekday(day)) ? instructor : null;
+}
+
+function fitsHours(instructor, day, at, length) {
+  const hours = workingHours(instructor, day);
+  if (!hours) return false;
+  const start = minutesOfDay(at);
+  const end = start + length;
+  return start >= minutesOfDay(hours.start) && end <= minutesOfDay(hours.end) &&
+    (!hours.breakStart || end <= minutesOfDay(hours.breakStart) || start >= minutesOfDay(hours.breakEnd));
+}
+
+function validateSlot(state, slot, omit = []) {
+  const instructor = state.instructors.find((person) => person.id === slot.instructor && person.active);
+  requireRule(instructor, "Инструктор недоступен");
+  requireRule(validDay(slot.day) && slot.day >= state.today, "Выберите сегодняшнюю или будущую дату");
+  requireRule(clockTime(slot.at), "Укажите время начала");
+  requireRule(Number.isInteger(slot.minutes) && slot.minutes >= 15 && slot.minutes <= 480, "Продолжительность — от 15 до 480 минут");
+  requireRule(fitsHours(instructor, slot.day, slot.at, slot.minutes), "Время вне рабочего графика инструктора");
+  const start = minutesOfDay(slot.at);
+  const end = start + slot.minutes;
+  const overlaps = state.slots.filter((other) =>
+    !omit.includes(other.id) && other.day === slot.day &&
+    minutesOfDay(other.at) < end && minutesOfDay(other.at) + other.minutes > start
   );
-  if (
-    (requireRule(
-      !b.some((v) => v.instructor === o.instructor),
-      "У инструктора уже есть интервал в это время",
-    ),
-    o.student)
-  ) {
-    (activeStudent(c, o.student),
-      requireRule(
-        !b.some((y) => y.student === o.student),
-        "У ученика уже есть занятие в это время",
-      ));
-    const v = studentBalance(c, o.student),
-      p = c.slots
-        .filter(
-          (y) =>
-            !h.includes(y.id) &&
-            y.student === o.student &&
-            ["booked", "started"].includes(y.status),
-        )
-        .reduce((y, N) => y + N.minutes, 0);
+  requireRule(!overlaps.some((other) => other.instructor === slot.instructor), "У инструктора уже есть интервал в это время");
+  if (slot.student) {
+    activeStudent(state, slot.student);
+    requireRule(!overlaps.some((other) => other.student === slot.student), "У ученика уже есть занятие в это время");
+    const reserved = state.slots.filter((other) =>
+      !omit.includes(other.id) && other.student === slot.student && ["booked", "started"].includes(other.status)
+    ).reduce((sum, other) => sum + other.minutes, 0);
+    requireRule(studentBalance(state, slot.student).leftMinutes >= reserved + slot.minutes, "Недостаточно свободных часов по договору");
+  }
+  requireRule(slot.place?.trim(), "Укажите место встречи");
+}
+
+function updateWorkingHours(state, id, range, day = "") {
+  const instructor = state.instructors.find((person) => person.id === id);
+  requireRule(instructor, "Инструктор не найден");
+  requireRule(!day || (validDay(day) && day >= state.today), "Выберите сегодняшнюю или будущую дату");
+  if (!range.closed) {
+    requireRule(clockTime(range.start) && clockTime(range.end) && range.start < range.end, "Проверьте начало и конец смены");
     requireRule(
-      v.left * 60 >= p + o.minutes,
-      "Недостаточно свободных часов по договору",
+      (!range.breakStart && !range.breakEnd) ||
+        (clockTime(range.breakStart) && clockTime(range.breakEnd) && range.breakStart >= range.start && range.breakStart < range.breakEnd && range.breakEnd <= range.end),
+      "Перерыв должен быть внутри смены",
     );
   }
-  requireRule(o.place.trim(), "Укажите место встречи");
+  if (day) {
+    instructor.exceptions = [...(instructor.exceptions ?? []).filter((item) => item.day !== day), { ...range, day }];
+  } else {
+    requireRule(range.days?.length, "Выберите рабочие дни");
+    Object.assign(instructor, range);
+  }
+  const inRange = (slot) => slot.instructor === id && slot.day >= state.today && (!day || slot.day === day);
+  requireRule(!state.slots.some((slot) => inRange(slot) && ["booked", "started"].includes(slot.status) && !fitsHours(instructor, slot.day, slot.at, slot.minutes)), "Перенесите занятия, которые не входят в новую смену");
+  state.slots = state.slots.filter((slot) => !inRange(slot) || slot.status !== "free" || fitsHours(instructor, slot.day, slot.at, slot.minutes));
+  for (let offset = 0; offset < (day ? 1 : 21); offset++) {
+    const date = day || addDays(state.today, offset);
+    const hours = workingHours(instructor, date);
+    if (!hours || !instructor.active) continue;
+    const duration = state.settings.duration;
+    const existing = state.slots.filter((slot) => slot.instructor === id && slot.day === date);
+    for (let min = minutesOfDay(hours.start); min + duration <= minutesOfDay(hours.end); min += duration) {
+      const at = formatMinutes(min);
+      if (!fitsHours(instructor, date, at, duration) || existing.some((slot) => minutesOfDay(slot.at) < min + duration && minutesOfDay(slot.at) + slot.minutes > min)) continue;
+      state.slots.push({ id: newId(), instructor: id, student: "", day: date, at, minutes: duration, status: "free", kind: "Город", place: instructor.place || instructor.branch + " филиал", waiting: [] });
+    }
+  }
 }
 
 function createSlot(c, o) {
@@ -251,14 +342,16 @@ function bookSlot(c, o, h) {
     ),
     (f.status = "booked"),
     (f.student = h),
-    (f.waiting = f.waiting.filter((r) => r !== h)),
+    (f.waiting = (f.waiting ?? []).filter((r) => r !== h)),
     addNotice(c, f.instructor, "Новая запись на " + f.day + " в " + f.at),
     addNotice(c, h, "Запись подтверждена · " + f.day + " в " + f.at));
 }
 
 function releaseSlot(c, o) {
   ((o.status = "free"), (o.student = ""));
-  for (const h of o.waiting)
+  delete o.actual;
+  delete o.comment;
+  for (const h of o.waiting ?? [])
     addNotice(c, h, "Освободилось место " + o.day + " в " + o.at);
   o.waiting = [];
 }
@@ -269,7 +362,7 @@ function cancelSlot(c, o, h) {
     f?.status === "booked",
     "Отменить можно запланированное занятие",
   ),
-    h.startsWith("s") &&
+    c.students.some((student) => student.id === h) &&
       (requireRule(f.student === h, "Выберите своё занятие"),
       requireRule(
         new Date(f.day + "T" + f.at).getTime() - demoNow(c).getTime() >=
@@ -282,6 +375,8 @@ function cancelSlot(c, o, h) {
     id: newId(),
     day: f.day,
     at: f.at,
+    lessonId: f.id,
+    minutes: f.minutes,
     student: f.student,
     instructor: f.instructor,
   }),
@@ -296,7 +391,7 @@ function moveSlot(c, o, h, f) {
     "Выберите свободное время",
   );
   const b = r.student;
-  (f.startsWith("s") &&
+  (c.students.some((student) => student.id === f) &&
     (requireRule(r.student === f, "Выберите своё занятие"),
     requireRule(
       +new Date(r.day + "T" + r.at) - +demoNow(c) >=
@@ -312,7 +407,10 @@ function moveSlot(c, o, h, f) {
       [o, h],
     ));
   const v = new Set([r.instructor, m.instructor, b, "admin"]);
-  (releaseSlot(c, r), bookSlot(c, h, b));
+  releaseSlot(c, r);
+  r.id = newId();
+  m.id = o;
+  bookSlot(c, o, b);
   for (const p of v)
     addNotice(c, p, "Занятие перенесено на " + m.day + " в " + m.at);
 }
@@ -333,7 +431,7 @@ function finishSlot(c, o, h, f) {
       Number.isInteger(h) &&
         h > 0 &&
         h <= 480 &&
-        h <= studentBalance(c, r.student).left * 60,
+        h <= studentBalance(c, r.student).leftMinutes,
       "Проверьте фактическую продолжительность и остаток часов",
     ),
     (r.status = "done"),
@@ -349,7 +447,7 @@ function recordPayment(c, o) {
   ),
     activeStudent(c, o.student),
     requireRule(
-      o.day <= c.today && o.day.length === 10,
+      validDay(o.day) && o.day <= c.today,
       "Проверьте дату платежа",
     ),
     requireRule(
@@ -722,10 +820,12 @@ async function updateState(c, o = !1) {
     let p, y;
     ((v.onsuccess = () => {
       try {
-        ((p = o || !v.result ? seedDemo() : v.result),
+        const fresh = o || !v.result;
+        ((p = fresh ? seedDemo() : v.result),
           (p.epoch ??= Date.now()),
           (p.anchor ??= p.today),
           (p.today = dateKey(demoNow(p))),
+          upgradeDemo(p, addDays, fresh),
           c(p),
           refreshReminders(p),
           b.put(p, "v1"));
@@ -793,6 +893,9 @@ export {
   addDays,
   weekday,
   minutesOfDay,
+  formatMinutes,
+  validDay,
+  clockTime,
   formatMoney,
   formatDate,
   initials,
@@ -800,6 +903,11 @@ export {
   slotLabels,
   roleLabels,
   studentBalance,
+  setHourOpening,
+  changeInstallment,
+  workingHours,
+  fitsHours,
+  updateWorkingHours,
   instructorLoad,
   timestamp,
   dailyRevenue,
@@ -807,6 +915,7 @@ export {
   requireRule,
   addNotice,
   createSlot,
+  validateSlot,
   bookSlot,
   cancelSlot,
   moveSlot,

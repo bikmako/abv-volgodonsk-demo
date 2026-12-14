@@ -79,12 +79,22 @@ import {
   useSchool,
   saveSchool,
   refreshSchool,
-} from "./school.js";
+} from "./school.js?v=abv3-1";
+
+import { SchoolContext, useWorkspace } from "./ui.js";
+import {
+  StudentHome, StudentLessons, StudentPayments, StudentBooking, InstructorCalendar, InstructorHours,
+} from "./personal.js";
+import {
+  AdminHome as Workday, AdminCalendar, AdminStudents, AdminStudentCard,
+  AdminInstructors, AdminFinance, AdminGroups, TheoryJournal,
+} from "./admin.js";
+import { WorkspaceDialog } from "./dialogs.js";
+import { ExcelWorkspace } from "./workbook.js";
+import { demoStudentId, demoInstructorId } from "./demo.js";
 
 const el = React.createElement;
-
-const SchoolContext = React.createContext(null),
-  useSchoolContext = () => React.useContext(SchoolContext);
+const useSchoolContext = useWorkspace;
 
 function Button({
   children: c,
@@ -1955,6 +1965,8 @@ function EditStudent() {
         h((m) => {
           const b = {
             id: f?.id ?? "s" + newId(),
+            code: formText(r, "code") || f?.code || "",
+            phone: formText(r, "phone"),
             name: formText(r, "name"),
             instructor: formText(r, "instructor"),
             group: formText(r, "group"),
@@ -1970,6 +1982,7 @@ function EditStudent() {
           };
           if (
             (requireRule(b.name.length >= 2, "Введите имя ученика"),
+            requireRule(!b.code || !m.students.some((student) => student.id !== b.id && (student.code || student.id).toLowerCase() === b.code.toLowerCase()), "Номер договора уже используется"),
             requireRule(
               m.instructors.some((v) => v.id === b.instructor && v.active) &&
                 m.groups.some((v) => v.id === b.group && !v.archived),
@@ -1977,6 +1990,7 @@ function EditStudent() {
             ),
             f)
           ) {
+            const current = m.students.find((student) => student.id === f.id);
             const v = studentBalance(m, f.id),
               p = m.slots
                 .filter(
@@ -1997,10 +2011,8 @@ function EditStudent() {
                     .reduce((y, N) => y + N.amount, 0),
                 "Стоимость ниже внесённых оплат",
               ),
-              Object.assign(
-                m.students.find((y) => y.id === f.id),
-                b,
-              ));
+              requireRule(!current.paymentPlan?.length || b.fee === current.fee, "Стоимость договора с действующим графиком рассрочки нельзя изменить из этой формы"),
+              Object.assign(current, b));
           } else m.students.push(b);
         }, "Данные ученика сохранены"),
       children: [
@@ -2013,6 +2025,10 @@ function EditStudent() {
             defaultValue: f?.name,
           }),
         }),
+        el("div", { className: "field-pair" },
+          el(Field, { label: "Номер договора" }, el("input", { name: "code", defaultValue: f?.code, maxLength: 40 })),
+          el(Field, { label: "Телефон" }, el("input", { name: "phone", type: "tel", defaultValue: f?.phone, maxLength: 30 })),
+        ),
         jsx.jsx(Field, {
           label: "Инструктор",
           children: jsx.jsx("select", {
@@ -2213,6 +2229,9 @@ function EditInstructor() {
           const b = r.getAll("days").map(Number),
             v = {
               id: f?.id ?? "i" + newId(),
+              code: formText(r, "code") || f?.code || "",
+              category: formText(r, "category"),
+              gearbox: formText(r, "gearbox"),
               name: formText(r, "name"),
               car: formText(r, "car"),
               branch: formText(r, "branch"),
@@ -2222,7 +2241,7 @@ function EditInstructor() {
               active: r.has("active"),
             };
           (requireRule(
-            v.name.length > 1 && b.length && v.start < v.end,
+            v.name.length > 1 && (!v.code || !m.instructors.some((item) => item.id !== v.id && (item.code || item.id).toLowerCase() === v.code.toLowerCase())) && b.length && v.start < v.end,
             "Проверьте имя, дни и время работы",
           ),
             f
@@ -2264,6 +2283,12 @@ function EditInstructor() {
             maxLength: 70,
           }),
         }),
+        el("div", { className: "field-pair" },
+          el(Field, { label: "Код инструктора" }, el("input", { name: "code", defaultValue: f?.code, maxLength: 40 })),
+          el(Field, { label: "Категория" }, el("select", { name: "category", defaultValue: f?.category || "B" }, c.settings.categories.split(",").map((name) => el("option", { key: name.trim() }, name.trim())))),
+        ),
+        el(Field, { label: "Коробка передач" }, el("select", { name: "gearbox", defaultValue: f?.gearbox || "" },
+          el("option", { value: "" }, "Не указана"), el("option", null, "МКПП"), el("option", null, "АКПП"))),
         jsx.jsx(Field, {
           label: "Автомобиль",
           children: jsx.jsx("input", {
@@ -4342,45 +4367,30 @@ function Profile() {
 }
 
 const routeIcons = {
-    home: LayoutDashboard,
-    more: Menu,
-    schedule: CalendarDays,
-    students: GraduationCap,
-    instructors: CarFront,
-    groups: UsersRound,
-    finance: Wallet,
-    chat: MessagesSquare,
-    settings: Settings2,
-    theory: BookOpen,
-    profile: CircleUserRound,
-  },
-  routeNames = {
-    home: "Обзор",
-    more: "Ещё",
-    schedule: "Расписание",
-    students: "Ученики",
-    instructors: "Инструкторы",
-    groups: "Группы",
-    finance: "Финансы",
-    chat: "Сообщения",
-    settings: "Настройки",
-    theory: "Теория",
-    profile: "Профиль",
-  },
-  roleRoutes = {
-    admin: [
-      "home",
-      "schedule",
-      "students",
-      "instructors",
-      "groups",
-      "finance",
-      "chat",
-      "settings",
-    ],
-    student: ["home", "schedule", "theory", "chat", "profile"],
-    instructor: ["home", "schedule", "students", "chat", "profile"],
-  };
+  home: LayoutDashboard, more: Menu, schedule: CalendarDays, students: GraduationCap,
+  instructors: CarFront, groups: UsersRound, finance: Wallet, chat: MessagesSquare,
+  settings: Settings2, theory: BookOpen, profile: CircleUserRound, payments: Wallet,
+  hours: Clock3, excel: FileText, book: CalendarClock, "student-card": UserRound, journal: NotebookPen,
+};
+
+const routeNames = {
+  home: "Главная", more: "Ещё", schedule: "Календарь", students: "Ученики",
+  instructors: "Инструкторы", groups: "Учебные группы", finance: "Финансы", chat: "Сообщения",
+  settings: "Настройки", theory: "Теория", profile: "Профиль", payments: "Оплаты",
+  hours: "Рабочее время", excel: "Импорт и экспорт", book: "Запись на вождение",
+  "student-card": "Карточка ученика", journal: "Журнал теории",
+};
+
+const roleMenus = {
+  admin: ["home", "schedule", "students", "instructors", "finance", "groups", "excel"],
+  student: ["home", "schedule", "payments"],
+  instructor: ["home", "hours"],
+};
+const roleRoutes = {
+  admin: [...roleMenus.admin, "hours", "student-card", "journal", "more", "chat", "settings"],
+  student: [...roleMenus.student, "book", "theory", "chat", "profile"],
+  instructor: [...roleMenus.instructor, "schedule", "students", "chat", "profile"],
+};
 
 function ActiveDialog() {
   const {
@@ -4393,10 +4403,12 @@ function ActiveDialog() {
       close: b,
       say: v,
       switchRole: p,
+      go,
     } = useSchoolContext(),
     [y, N] = React.useState(!1),
     M = o?.kind;
   if (!M) return null;
+  if (M.startsWith("abv")) return el(WorkspaceDialog, { Sheet });
   if (M === "newSlot") return jsx.jsx(CreateSlot, {});
   if (["slot", "move", "finish"].includes(M)) return jsx.jsx(LessonDialog, {});
   if (["assign", "cancel", "missed", "removeSlot"].includes(M))
@@ -4620,6 +4632,9 @@ function ActiveDialog() {
                 ),
               }),
             }),
+          ...({ admin: ["chat", "settings"], student: ["theory", "chat", "profile"], instructor: ["students", "chat", "profile"] }[f].map((route) =>
+            el(ListRow, { key: route, title: routeNames[route], icon: routeIcons[route], onClick: () => go(route) })
+          )),
           jsx.jsx(ListRow, {
             title: "Сбросить демоданные",
             icon: RotateCcw,
@@ -4630,19 +4645,22 @@ function ActiveDialog() {
 }
 
 const mobileRoutes = ["home", "schedule", "students", "finance", "more"];
-const moreRoutes = ["instructors", "groups", "chat", "settings"];
+const moreRoutes = ["instructors", "groups", "excel", "chat", "settings"];
 const pageComponents = {
-  schedule: Schedule,
-  students: People,
-  instructors: People,
-  groups: Groups,
-  finance: Finance,
-  chat: Chat,
-  settings: Settings,
-  theory: Theory,
-  profile: Profile,
-  more: More,
+  chat: Chat, settings: Settings, theory: Theory, profile: Profile, more: More,
+  hours: InstructorHours, book: StudentBooking, payments: StudentPayments, excel: ExcelWorkspace,
+  "student-card": AdminStudentCard, journal: TheoryJournal,
 };
+
+function mainPage(role, route) {
+  if (route === "home") return { admin: Workday, instructor: InstructorCalendar, student: StudentHome }[role];
+  if (route === "schedule") return { admin: AdminCalendar, instructor: InstructorCalendar, student: StudentLessons }[role];
+  if (route === "students") return role === "admin" ? AdminStudents : People;
+  if (route === "instructors") return AdminInstructors;
+  if (route === "groups") return AdminGroups;
+  if (route === "finance") return AdminFinance;
+  return pageComponents[route];
+}
 
 function More() {
   const { go, toggleTheme, theme } = useSchoolContext();
@@ -4671,12 +4689,11 @@ function More() {
   );
 }
 
-function validRoute(role) {
-  const route = location.hash.slice(1);
-  return roleRoutes[role].includes(route) ||
-    (role === "admin" && route === "more")
-    ? route
-    : "home";
+function locationRoute(role) {
+  const [route, encoded = ""] = location.hash.slice(1).split("/");
+  if (!roleRoutes[role].includes(route)) return ["home", ""];
+  try { return [route, decodeURIComponent(encoded)]; }
+  catch { return [route, ""]; }
 }
 
 function App() {
@@ -4690,41 +4707,31 @@ function App() {
   const [personId, setPersonId] = React.useState(
     () => localStorage.getItem("pd-id") ?? "",
   );
-  const [page, setPage] = React.useState(() => validRoute(role));
-  const [arg, setArg] = React.useState("");
+  const [page, setPage] = React.useState(() => locationRoute(role)[0]);
+  const [arg, setArg] = React.useState(() => locationRoute(role)[1]);
   const [dialog, setDialog] = React.useState(null);
   const [theme, setTheme] = React.useState(() =>
-    localStorage.getItem("pd-theme") === "light" ? "light" : "dark",
+    localStorage.getItem("abv3-theme") === "dark" ? "dark" : "light",
   );
   const [notice, setNotice] = React.useState("");
   const noticeTimer = React.useRef(null);
 
   React.useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem("pd-theme", theme);
+    localStorage.setItem("abv3-theme", theme);
     document
       .querySelector("meta[name=theme-color]")
-      ?.setAttribute("content", theme === "dark" ? "#14171D" : "#F5F6F9");
+      ?.setAttribute("content", theme === "dark" ? "#191823" : "#F8F8FB");
   }, [theme]);
   React.useEffect(() => {
     if (!school) return;
-    if (
-      school.settings.color &&
-      school.settings.color.toLowerCase() !== "#527dff"
-    ) {
-      document.documentElement.style.setProperty(
-        "--school-accent",
-        school.settings.color,
-      );
-    } else {
-      document.documentElement.style.removeProperty("--school-accent");
-    }
-    document.title = school.settings.name + " · " + routeNames[page];
-  }, [school?.settings, page]);
+    document.title = school.settings.name + " · " + (role === "instructor" && page === "home" ? "Расписание" : routeNames[page]);
+  }, [school?.settings, page, role]);
   React.useEffect(() => {
     const fromLocation = () => {
-      setPage(validRoute(role));
-      setArg("");
+      const [route, routeArg] = locationRoute(role);
+      setPage(route);
+      setArg(routeArg);
       setDialog(null);
     };
     window.addEventListener("hashchange", fromLocation);
@@ -4736,7 +4743,8 @@ function App() {
   const go = (route, nextArg = "") => {
     setPage(route);
     setArg(nextArg);
-    if (location.hash !== "#" + route) history.pushState(null, "", "#" + route);
+    const hash = "#" + route + (nextArg ? "/" + encodeURIComponent(nextArg) : "");
+    if (location.hash !== hash) history.pushState(null, "", hash);
     close();
     window.scrollTo(0, 0);
   };
@@ -4781,8 +4789,8 @@ function App() {
       next === "admin"
         ? "admin"
         : (id ??
-          (next === "student" ? students[0]?.id : school.instructors[0]?.id) ??
-          "");
+          (next === "student" ? students.find((item) => item.id === demoStudentId)?.id || students[0]?.id
+            : school.instructors.find((item) => item.id === demoInstructorId)?.id || school.instructors[0]?.id) ?? "");
     setRole(next);
     setPersonId(nextId);
     localStorage.setItem("pd-role", next);
@@ -4790,7 +4798,8 @@ function App() {
     go("home");
   };
   const label = (route) => {
-    if (route === "home" && role !== "admin") return "Главная";
+    if (role === "instructor" && route === "home") return "Расписание";
+    if (role === "student" && route === "schedule") return "Занятия";
     if (route === "chat" && role !== "admin") return "Чат";
     return routeNames[route];
   };
@@ -4805,7 +4814,11 @@ function App() {
   ).length;
   const nav = (route) => {
     const active =
-      page === route || (route === "more" && moreRoutes.includes(page));
+      page === route || (route === "more" && moreRoutes.includes(page)) ||
+      (route === "students" && page === "student-card") ||
+      (route === "groups" && page === "journal") ||
+      (route === "instructors" && page === "hours" && role === "admin") ||
+      (route === "schedule" && page === "book");
     const badge = route === "chat" || route === "more" ? unreadChats : 0;
     return el(
       "button",
@@ -4816,7 +4829,7 @@ function App() {
         "aria-current": active ? "page" : undefined,
         onClick: () => go(route),
       },
-      el(routeIcons[route], { size: 20 }),
+      el(route === "home" && role === "instructor" ? CalendarDays : routeIcons[route], { size: 19, "aria-hidden": true }),
       el("span", null, label(route)),
       badge > 0 &&
         el(
@@ -4826,16 +4839,12 @@ function App() {
         ),
     );
   };
-  const Page =
-    page === "home"
-      ? role === "admin"
-        ? AdminHome
-        : PersonalHome
-      : pageComponents[page];
-  const logo = el("img", {
-    src: school.settings.logo || "./icon.svg",
-    alt: "",
-  });
+  const Page = mainPage(role, page);
+  const brand = el(React.Fragment, null,
+    el("span", { className: "abv-logo", "aria-hidden": "true" }, "а."),
+    el("strong", null, school.settings.name),
+  );
+  const profileName = role === "admin" ? "Елена Власова" : person?.name || roleLabels[role];
   return el(
     SchoolContext.Provider,
     {
@@ -4858,27 +4867,27 @@ function App() {
     },
     el(
       "div",
-      { className: "shell " + role, "data-page": page },
+      { className: "shell abv-shell " + role, "data-page": page },
       el(
         "aside",
         { className: "sidebar" },
         el(
           "div",
           { className: "brand" },
-          logo,
-          el("strong", null, school.settings.name),
+          brand,
         ),
+        el("div", { className: "abv-org" }, el("small", null, "АВТОШКОЛА"), el("strong", null, "Волгодонск")),
         el(
           "nav",
           { "aria-label": "Разделы кабинета" },
-          roleRoutes[role].map(nav),
+          roleMenus[role].map(nav),
         ),
         el(
           "div",
           { className: "sidebar-bottom" },
           el(ListRow, {
-            title: roleLabels[role],
-            detail: "Сменить кабинет",
+            title: profileName,
+            detail: roleLabels[role] + " · сменить кабинет",
             icon: Layers,
             onClick: () => open("demo"),
           }),
@@ -4893,33 +4902,18 @@ function App() {
           el(
             "div",
             { className: "mobile-brand" },
-            logo,
-            el("b", null, school.settings.name),
+            brand,
           ),
-          el("div", { className: "desktop-location" }, label(page)),
+          el("div", { className: "desktop-location" }, el("span", null, roleLabels[role]), el(ChevronRight, { size: 13 }), el("strong", null, label(page))),
           el(
             "div",
             { className: "top-actions" },
-            el(
-              "button",
-              {
-                type: "button",
-                className: "role-pill",
-                onClick: () => open("demo"),
-                "aria-label": "Сменить кабинет, " + roleLabels[role],
-              },
-              roleLabels[role],
-              el(ChevronDown, { size: 14 }),
-            ),
-            el(
-              "span",
-              { className: "desktop-theme" },
-              el(IconButton, {
-                icon: theme === "dark" ? Sun : Moon,
-                label: "Сменить тему",
-                onClick: toggleTheme,
-              }),
-            ),
+            el("span", { className: "abv-top-caption" }, "Автошкола " + school.settings.name),
+            el("span", { className: "abv-top-date" }, el(CalendarDays, { size: 15 }), formatDate(school.today, { weekday: "short", day: "numeric", month: "long", year: "numeric" })),
+            el("button", {
+              type: "button", className: "role-pill abv-account", onClick: () => open("demo"),
+              "aria-label": "Сменить кабинет, " + roleLabels[role], title: "Сменить кабинет",
+            }, initials(profileName)),
             el(
               "button",
               {
@@ -4948,7 +4942,7 @@ function App() {
       el(
         "nav",
         { className: "bottom-nav", "aria-label": "Мобильная навигация" },
-        (role === "admin" ? mobileRoutes : roleRoutes[role]).map(nav),
+        (role === "admin" ? mobileRoutes : roleMenus[role]).map(nav),
       ),
       dialog &&
         el(ActiveDialog, {
