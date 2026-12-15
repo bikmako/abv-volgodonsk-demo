@@ -106,3 +106,40 @@ export function upgradeDemo(state, addDays, fresh) {
   state.imports = [];
   state.version = 2;
 }
+
+export function upgradeAvailabilityDemo(state, addDays, fresh) {
+  if (state.version >= 3) return;
+  state.bookingHistory = [];
+  for (const slot of state.slots.filter((entry) => ["booked", "started", "done"].includes(entry.status))) {
+    const eventType = slot.status === "done" ? "done" : "booked";
+    state.bookingHistory.push({
+      id: "history-" + eventType + "-" + slot.id, type: eventType, day: slot.day, time: slot.at,
+      minutes: slot.minutes, actual: slot.actual, lessonId: slot.code || slot.id, student: slot.student, instructor: slot.instructor,
+    });
+  }
+  for (const entry of state.cancellations) {
+    state.bookingHistory.push({
+      id: "history-cancelled-" + entry.id, type: "cancelled", day: entry.day, time: entry.at,
+      minutes: entry.minutes, lessonId: entry.lessonId, student: entry.student, instructor: entry.instructor,
+    });
+  }
+
+  // A past lesson that can be completed immediately, while future windows remain bookable.
+  if (fresh && !state.slots.some((slot) => slot.id === "ВЖ-1048") && state.students.some((student) => student.id === "s-abv-0243")) {
+    const day = addDays(state.today, -1);
+    const conflict = state.slots.some((slot) => slot.day === day &&
+      (slot.instructor === demoInstructorId || slot.student === "s-abv-0243") &&
+      slot.at < "17:30" && Number(slot.at.slice(0, 2)) * 60 + Number(slot.at.slice(3)) + slot.minutes > 960);
+    if (!conflict) state.slots.push({
+      id: "ВЖ-1048", day, at: "16:00", minutes: 90, instructor: demoInstructorId,
+      student: "s-abv-0243", place: "Площадка Северная", kind: "Город", status: "started", waiting: [],
+    });
+  }
+
+  if (fresh && !state.cancellations.length && state.students.some((student) => student.id === "s-abv-0246")) {
+    const event = { id: "abv-cancelled-sample", lessonId: "ВЖ-1047", day: addDays(state.today, -2), at: "11:30", minutes: 90, student: "s-abv-0246", instructor: demoInstructorId };
+    state.cancellations.push(event);
+    state.bookingHistory.push({ ...event, type: "cancelled", time: event.at, id: "history-abv-cancelled-sample", at: undefined });
+  }
+  state.version = 3;
+}

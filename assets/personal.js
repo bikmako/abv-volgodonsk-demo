@@ -1,9 +1,9 @@
-import { React, ArrowLeft, CalendarDays, CarFront, ChevronLeft, ChevronRight, Clock3, MapPin, Plus, Settings2, Wallet } from "./runtime.js";
-import { addDays, bookSlot, formatDate, moveSlot, requireRule, sortSlots, studentBalance, workingHours } from "./school.js?v=abv3-1";
+import { React, ArrowLeft, CalendarDays, CarFront, ChevronLeft, ChevronRight, Clock3, Layers, MapPin, Plus, Settings2 } from "./runtime.js";
+import { addDays, bookSlot, demoNow, formatDate, isUpcomingSlot, moveSlot, sortSlots, studentBalance, workingHours } from "./school.js?v=abv3-2";
 import {
   el, useWorkspace, Button, Header, Subtitle, Card, Row, Field, Select, Segments, Empty, Notice, Pill, Form,
   datestr, upperFirst, range, statusPill, availableSlots, weekStart, WeekStrip, hasFuture, caption, hours, money, mono, values,
-} from "./ui.js";
+} from "./ui.js?v=abv3-2";
 
 export function LessonCard({ slot, instructor, title, action, showStatus = false }) {
   return el(Card, { className: "abv-lesson-card" },
@@ -86,7 +86,7 @@ export function StudentPayments() {
 export function StudentBooking() {
   const { s, me, arg, go, act } = useWorkspace();
   const original = s.slots.find((slot) => slot.id === arg && slot.student === me);
-  const moving = !!original;
+  const moving = Boolean(arg);
   const [step, setStep] = React.useState(0);
   const [teacher, setTeacher] = React.useState("");
   const [day, setDay] = React.useState("");
@@ -102,11 +102,12 @@ export function StudentBooking() {
   const names = ["Инструктор", "Дата", "Время", "Запись"];
   async function submit() {
     if (busy) return;
+    if (moving && (!original || original.status !== "booked")) { setError("Исходная запись изменилась. Откройте список занятий заново."); return; }
     if (!chosen) { setStep(2); setError("Это время уже занято. Выберите другой интервал."); return; }
     setBusy(true);
     const ok = await act((state) => {
       if (moving) moveSlot(state, original.id, chosen.id, me);
-      else bookSlot(state, chosen.id, me);
+      else bookSlot(state, chosen.id, me, me);
     }, moving ? "Занятие перенесено" : "Вы записаны на вождение", false);
     setBusy(false);
     if (ok) { setError(""); setStep(4); }
@@ -122,7 +123,7 @@ export function StudentBooking() {
       className: i <= step ? "on" : "", "aria-current": i === step ? "step" : undefined, key: name,
     }, name))),
     el(Header, { title: ["Выберите инструктора", "Выберите дату", "Выберите время", "Проверьте запись", moving ? "Занятие перенесено" : "Вы записаны"][step], subtitle: step === 0 ? "Свободные занятия на ближайшие дни" : instructor?.name }),
-    moving && step === 0 && el(Notice, null, "Текущая запись · " + formatDate(original.day) + ", " + range(original)),
+    moving && step === 0 && el(Notice, { tone: original ? "accent" : "warn" }, original ? "Текущая запись · " + formatDate(original.day) + ", " + range(original) : "Исходная запись уже недоступна для переноса."),
     error && el(Notice, { tone: "bad", role: "alert" }, error),
     step === 0 && el(Card, { className: "abv-list" }, s.instructors.filter((ins) => ins.active && options.some((slot) => slot.instructor === ins.id)).map((ins) => {
       const first = options.find((slot) => slot.instructor === ins.id);
@@ -164,24 +165,35 @@ export function InstructorCalendar() {
   const [selected, setSelected] = React.useState(s.today);
   const [week, setWeek] = React.useState(weekStart(s.today));
   const ins = s.instructors.find((person) => person.id === me);
+  const people = new Map(s.students.map((person) => [person.id, person]));
   const entries = sortSlots(s.slots.filter((slot) => slot.instructor === me));
   const today = entries.filter((slot) => slot.day === selected);
   const next = today.find((slot) => hasFuture(slot, s.today));
+  const unfinished = entries.filter((slot) => slot.status === "started" && slot.day < selected);
+  const time = demoNow(s).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+
   return el("div", { className: "abv-personal abv-stack" },
-    el(Header, { title: "Расписание", subtitle: view === "day" ? upperFirst(datestr(selected)) : formatDate(week) + " — " + formatDate(addDays(week, 6)) }),
-    el(Segments, { label: "Вид расписания", value: view, onChange: setView, options: [["day", "Сегодня"], ["week", "Неделя"]] }),
+    el(Header, { title: "Расписание", subtitle: view === "day"
+      ? upperFirst(datestr(selected)) + (selected === s.today ? " · Демо " + time : "")
+      : formatDate(week) + " — " + formatDate(addDays(week, 6)) }),
+    el(Segments, { label: "Вид расписания", value: view, onChange: setView, options: [["day", selected === s.today ? "Сегодня" : "День"], ["week", "Неделя"]] }),
     view === "day" ? el(React.Fragment, null,
-      el(WeekStrip, { start: week, selected, onSelect: (day) => { setSelected(day); setView("day"); } }),
+      el(WeekStrip, { start: week, selected, onSelect: setSelected }),
       el("div", { className: "abv-timeline", "aria-label": "Занятия на выбранный день" }, today.map((slot) => {
-        const name = s.students.find((person) => person.id === slot.student)?.name;
-        const free = slot.status === "free";
-        const title = name || (free ? "Свободно" : slot.status === "break" ? "Перерыв" : "Личное время");
-        const detail = free ? range(slot) + " · " + hours(slot.minutes) : range(slot) + " · " + (slot.status === "done" ? hours(slot.actual ?? slot.minutes) : [ins.gearbox, ins.car].filter(Boolean).join(" · "));
-        const action = free && slot.day >= s.today ? () => open("abvAssign", slot.id) : name ? () => open("abvLesson", slot.id) : undefined;
+        const person = people.get(slot.student);
+        const openWindow = slot.status === "free";
+        const upcoming = isUpcomingSlot(s, slot);
+        const title = person?.name || (openWindow ? upcoming ? "Свободно" : "Окно прошло" : slot.status === "break" ? "Перерыв" : "Закрыто");
+        const detail = [
+          range(slot),
+          person?.phone,
+          slot.status === "done" ? hours(slot.actual ?? slot.minutes) : !person && openWindow ? hours(slot.minutes) : [ins.gearbox, ins.car].filter(Boolean).join(" · "),
+        ].filter(Boolean).join(" · ");
+        const action = person ? () => open("abvLesson", slot.id)
+          : upcoming && ["free", "blocked"].includes(slot.status) ? () => open("abvWindow", slot.id) : undefined;
         return el("div", { className: "abv-timeline-entry", key: slot.id }, mono(slot.at),
-          el(Row, { title, detail, onClick: action, className: next?.id === slot.id ? "next" : "", tail: free && action && el(Plus, { size: 17, className: "accent" }) }));
+          el(Row, { title, detail, onClick: action, className: next?.id === slot.id ? "next" : "" }));
       }), !today.length && el(Empty, null, "На этот день занятий и открытых окон нет")),
-      el(Button, { primary: true, className: "abv-full", onClick: () => open("abvAssign", undefined, selected) }, "Записать ученика"),
     ) : el(React.Fragment, null,
       el("div", { className: "abv-between" },
         el(Button, { quiet: true, icon: ChevronLeft, "aria-label": "Предыдущая неделя", onClick: () => setWeek(addDays(week, -7)) }),
@@ -191,11 +203,19 @@ export function InstructorCalendar() {
         const day = addDays(week, index);
         const items = entries.filter((slot) => slot.day === day);
         const lessons = items.filter((slot) => slot.student).length;
-        const free = items.filter((slot) => slot.status === "free").length;
+        const free = items.filter((slot) => slot.status === "free" && isUpcomingSlot(s, slot)).length;
         return el(Row, { key: day, title: upperFirst(datestr(day)), detail: workingHours(ins, day) ? "Занятий: " + lessons + " · свободных окон: " + free : "Выходной",
           onClick: () => { setSelected(day); setView("day"); } });
       })),
     ),
+    el("div", { className: "abv-availability-actions" },
+      el(Button, { primary: true, icon: Plus, className: "abv-full", onClick: () => open("abvAvailability", undefined, view === "week" ? week : selected) }, "Добавить свободное время"),
+      el(Button, { icon: Layers, className: "abv-full", onClick: () => open("abvCopyWindows", undefined, view === "week" ? week : selected) }, "Копировать расписание")),
+    unfinished.length > 0 && el(React.Fragment, null, el(Subtitle, null, "Ожидают подтверждения"),
+      el(Card, { className: "abv-list" }, unfinished.map((slot) => el(Row, {
+        key: slot.id, title: people.get(slot.student)?.name || "Занятие", detail: formatDate(slot.day) + " · " + range(slot),
+        onClick: () => open("abvLesson", slot.id),
+      })))),
   );
 }
 

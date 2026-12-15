@@ -1,9 +1,9 @@
 import { React, ChevronLeft, ChevronRight, FileText, Plus, X } from "./runtime.js";
-import { addDays, formatDate } from "./school.js?v=abv3-1";
+import { addDays, formatDate } from "./school.js?v=abv3-2";
 import {
   excelTypes, exportWorkbook, importWorkbook, mappingError, readSheet, readWorkbook, reviewWorkbook, rowsForExport, suggestion,
-} from "./excel.js";
-import { el, useWorkspace, Button, Header, Subtitle, Card, Row, Field, Select, Segments, Empty, Notice, Pill, Table, Form, mono, values } from "./ui.js";
+} from "./excel.js?v=abv3-2";
+import { el, useWorkspace, Button, Header, Subtitle, Card, Row, Field, Select, Segments, Empty, Notice, Pill, Table, Form, mono, values } from "./ui.js?v=abv3-2";
 
 const types = Object.entries(excelTypes);
 const settings = [["import", "Импорт"], ["export", "Экспорт"], ["history", "История импорта"]];

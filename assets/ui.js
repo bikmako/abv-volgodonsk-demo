@@ -1,5 +1,5 @@
 import { React, ChevronRight, Search } from "./runtime.js";
-import { addDays, formatDate, formatMoney, minutesOfDay, slotEnd, slotLabels, sortSlots } from "./school.js?v=abv3-1";
+import { addDays, fitsHours, formatDate, formatMoney, isUpcomingSlot, minutesOfDay, reservedMinutes, slotEnd, slotLabels, sortSlots, studentBalance } from "./school.js?v=abv3-2";
 
 export const el = React.createElement;
 export const SchoolContext = React.createContext(null);
@@ -127,12 +127,17 @@ export function WeekStrip({ start, selected, onSelect, enabled }) {
 }
 
 export function availableSlots(school, studentId, instructorId = "", except = null) {
+  const pupil = school.students.find((person) => person.id === studentId && !person.archived);
+  if (studentId && !pupil) return [];
+  const remaining = pupil ? studentBalance(school, studentId).leftMinutes - reservedMinutes(school, studentId, [except]) : Infinity;
+  const instructors = new Map(school.instructors.filter((item) => item.active).map((item) => [item.id, item]));
   return sortSlots(school.slots.filter((candidate) => {
-    if (candidate.day < school.today || candidate.status !== "free" || (instructorId && candidate.instructor !== instructorId)) return false;
-    if (!school.instructors.some((item) => item.id === candidate.instructor && item.active)) return false;
-    if (!studentId) return true;
+    const instructor = instructors.get(candidate.instructor);
+    if (!instructor || candidate.status !== "free" || (instructorId && candidate.instructor !== instructorId) ||
+      candidate.minutes > remaining || !isUpcomingSlot(school, candidate) || !fitsHours(instructor, candidate.day, candidate.at, candidate.minutes)) return false;
+    if (!pupil) return true;
     const start = minutesOfDay(candidate.at);
-    return !school.slots.some((slot) => slot.id !== except && slot.student === studentId && hasFuture(slot, school.today) &&
+    return !school.slots.some((slot) => slot.id !== except && slot.student === studentId &&
       slot.day === candidate.day && minutesOfDay(slot.at) < start + candidate.minutes && minutesOfDay(slot.at) + slot.minutes > start);
   }));
 }

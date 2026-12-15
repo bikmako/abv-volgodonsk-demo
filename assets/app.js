@@ -79,19 +79,19 @@ import {
   useSchool,
   saveSchool,
   refreshSchool,
-} from "./school.js?v=abv3-1";
+} from "./school.js?v=abv3-2";
 
-import { SchoolContext, useWorkspace } from "./ui.js";
+import { SchoolContext, useWorkspace } from "./ui.js?v=abv3-2";
 import {
   StudentHome, StudentLessons, StudentPayments, StudentBooking, InstructorCalendar, InstructorHours,
-} from "./personal.js";
+} from "./personal.js?v=abv3-2";
 import {
   AdminHome as Workday, AdminCalendar, AdminStudents, AdminStudentCard,
   AdminInstructors, AdminFinance, AdminGroups, TheoryJournal,
-} from "./admin.js";
-import { WorkspaceDialog } from "./dialogs.js";
-import { ExcelWorkspace } from "./workbook.js";
-import { demoStudentId, demoInstructorId } from "./demo.js";
+} from "./admin.js?v=abv3-2";
+import { WorkspaceDialog } from "./dialogs.js?v=abv3-2";
+import { ExcelWorkspace } from "./workbook.js?v=abv3-2";
+import { demoStudentId, demoInstructorId } from "./demo.js?v=abv3-2";
 
 const el = React.createElement;
 const useSchoolContext = useWorkspace;
@@ -1403,7 +1403,7 @@ function LessonDialog() {
                   jsx.jsx(Button, {
                     primary: !0,
                     onClick: () =>
-                      m((_) => bookSlot(_, b.id, f), "Вы записаны на вождение"),
+                      m((_) => bookSlot(_, b.id, f, f), "Вы записаны на вождение"),
                     children: "Подтвердить запись",
                   }),
                 b.status === "free" &&
@@ -1507,7 +1507,7 @@ function ConfirmScheduleAction() {
         f((y) => {
           const N = y.slots.find((M) => M.id === r);
           b
-            ? bookSlot(y, r, formText(p, "student"))
+            ? bookSlot(y, r, formText(p, "student"), h)
             : m === "cancel"
               ? cancelSlot(y, r, h)
               : m === "missed"
@@ -4409,10 +4409,11 @@ function ActiveDialog() {
     M = o?.kind;
   if (!M) return null;
   if (M.startsWith("abv")) return el(WorkspaceDialog, { Sheet });
-  if (M === "newSlot") return jsx.jsx(CreateSlot, {});
-  if (["slot", "move", "finish"].includes(M)) return jsx.jsx(LessonDialog, {});
+  if (M === "newSlot") return f === "admin" && jsx.jsx(CreateSlot, {});
+  if (M === "slot" && f === "instructor") return el(WorkspaceDialog, { Sheet });
+  if (["slot", "move", "finish"].includes(M)) return f !== "instructor" && jsx.jsx(LessonDialog, {});
   if (["assign", "cancel", "missed", "removeSlot"].includes(M))
-    return jsx.jsx(ConfirmScheduleAction, {});
+    return (f === "admin" || (f === "student" && M === "cancel")) && jsx.jsx(ConfirmScheduleAction, {});
   if (M === "student") return jsx.jsx(StudentDetails, {});
   if (M === "studentEdit") return jsx.jsx(EditStudent, {});
   if (M === "instructor") return jsx.jsx(InstructorDetails, {});

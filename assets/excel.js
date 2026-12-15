@@ -2,7 +2,7 @@ import {
   addDays, bookSlot, createSlot, formatMinutes, minutesOfDay, newId,
   recordPayment, requireRule, setHourOpening, studentBalance,
   validDay, clockTime, validateSlot,
-} from "./school.js?v=abv3-1";
+} from "./school.js?v=abv3-2";
 
 const field = (key, label, aliases = [], required = true) => ({ key, label, aliases, required });
 export const excelTypes = {
@@ -209,8 +209,8 @@ function importBooking(state, item, date1904) {
   validateSlot(state, slot, windows.map((other) => other.id));
   const exactWindow = windows.find((other) => other.at === slot.at && other.minutes === slot.minutes);
   if (exactWindow) {
-    bookSlot(state, exactWindow.id, student.id);
     Object.assign(exactWindow, { id: slot.id, code: slot.code, place: slot.place });
+    bookSlot(state, slot.id, student.id, "admin");
     return;
   }
   for (const window of windows) {

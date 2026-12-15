@@ -1,21 +1,22 @@
 const base = new URL("./", self.location.href);
 const family = "abv-volgodonsk:" + base.pathname + ":";
-const cacheName = family + "abv-3-1";
+const cacheName = family + "abv-3-2";
 const shell = new URL("index.html", base).href;
 const urls = [
-  "assets/app.js?v=abv3-1",
-  "assets/school.js?v=abv3-1",
-  "assets/admin.js",
-  "assets/demo.js",
-  "assets/dialogs.js",
-  "assets/excel.js",
-  "assets/personal.js",
-  "assets/ui.js",
-  "assets/workbook.js",
+  "assets/app.js?v=abv3-2",
+  "assets/school.js?v=abv3-2",
+  "assets/admin.js?v=abv3-2",
+  "assets/availability.js?v=abv3-2",
+  "assets/demo.js?v=abv3-2",
+  "assets/dialogs.js?v=abv3-2",
+  "assets/excel.js?v=abv3-2",
+  "assets/personal.js?v=abv3-2",
+  "assets/ui.js?v=abv3-2",
+  "assets/workbook.js?v=abv3-2",
   "assets/xlsx.full.min.js",
   "assets/runtime.js",
   "assets/base.css",
-  "assets/interface.css?v=abv3-1",
+  "assets/interface.css?v=abv3-2",
   "assets/fonts/golos-text-cyrillic-400-normal.woff2",
   "assets/fonts/golos-text-cyrillic-500-normal.woff2",
   "assets/fonts/golos-text-cyrillic-600-normal.woff2",

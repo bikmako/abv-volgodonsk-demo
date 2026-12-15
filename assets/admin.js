@@ -1,13 +1,13 @@
 import { React, CalendarClock, CalendarDays, CarFront, ChevronLeft, ChevronRight, Clock3, FileText, Wallet } from "./runtime.js";
 import {
-  addDays, formatDate, formatMinutes, minutesOfDay, requireRule, sortSlots,
+  addDays, formatDate, formatMinutes, isUpcomingSlot, minutesOfDay, requireRule, sortSlots,
   studentBalance, workingHours,
-} from "./school.js?v=abv3-1";
-import { entityCode } from "./excel.js";
+} from "./school.js?v=abv3-2";
+import { entityCode } from "./excel.js?v=abv3-2";
 import {
   el, useWorkspace, Button, Header, Subtitle, Card, Row, Field, Select, SearchBox, Segments, Empty, Notice, Pill, Stat, Table, Form,
   datestr, upperFirst, range, statusPill, weekStart, hasFuture, caption, hours, money, mono, values,
-} from "./ui.js";
+} from "./ui.js?v=abv3-2";
 
 const sum = (items, select) => items.reduce((total, item) => total + select(item), 0);
 const namesOf = (items) => new Map(items.map((item) => [item.id, item.name]));
@@ -25,7 +25,7 @@ export function AdminHome() {
   const today = sortSlots(s.slots.filter((slot) => slot.day === s.today));
   const planned = today.filter((slot) => hasFuture(slot, s.today));
   const done = today.filter((slot) => slot.status === "done");
-  const free = today.filter((slot) => slot.status === "free");
+  const free = today.filter((slot) => slot.status === "free" && isUpcomingSlot(s, slot));
   const received = s.payments.filter((payment) => payment.day === s.today);
   const student = namesOf(s.students);
   const instructors = namesOf(s.instructors);
@@ -68,28 +68,62 @@ export function AdminHome() {
   );
 }
 
+const calendarStatuses = [
+  ["all", "Все статусы"], ["free", "Свободные"], ["booked", "Занятые"], ["done", "Завершённые"], ["cancelled", "Отменённые"],
+];
+
+function calendarMatch(state, slot, status) {
+  if (status === "all") return true;
+  if (status === "booked") return ["booked", "started"].includes(slot.status);
+  if (status === "free") return slot.status === "free" && isUpcomingSlot(state, slot);
+  return slot.status === status;
+}
+
+function CalendarHistory({ events, student, staffNames }) {
+  const labels = { booked: ["Записано", "accent"], moved: ["Перенесено", "accent"], cancelled: ["Отменено", "bad"], done: ["Завершено", "good"] };
+  const display = events.slice().sort((a, b) => (b.at || b.day + "T" + b.time).localeCompare(a.at || a.day + "T" + a.time));
+  return el(Table, { label: "История записей и отмен", columns: ["Событие", "Ученик", "Инструктор", "Время занятия", "Инициатор"],
+    empty: "Для выбранных условий событий нет",
+    rows: display.map((entry) => {
+      const [label, tone] = labels[entry.type];
+      const previous = entry.previous && (formatDate(entry.previous.day) + " · " + entry.previous.time);
+      return { key: entry.id, cells: [
+        el(Pill, { tone }, label), student.get(entry.student) || "—", staffNames.get(entry.instructor) || "—",
+        caption(formatDate(entry.day) + " · " + entry.time, previous ? "Ранее " + previous : entry.actual ? "По факту " + hours(entry.actual) : entry.minutes ? hours(entry.minutes) : ""),
+        entry.actor === "admin" ? "Администратор" : entry.actor === entry.student ? "Ученик" : staffNames.get(entry.actor) || "—",
+      ] };
+    }),
+  });
+}
+
 export function AdminCalendar() {
   const { s, open } = useWorkspace();
   const [day, setDay] = React.useState(s.today);
   const [view, setView] = React.useState("day");
   const [teacher, setTeacher] = React.useState("");
+  const [status, setStatus] = React.useState("all");
   const start = weekStart(day);
   const end = addDays(start, 6);
   const staff = s.instructors.filter((item) => !teacher || item.id === teacher);
   const student = namesOf(s.students);
   const staffNames = namesOf(s.instructors);
-  const entries = sortSlots(s.slots.filter((item) =>
-    (!teacher || item.instructor === teacher) && (view === "day" ? item.day === day : item.day >= start && item.day <= end)));
+  const inPeriod = (date) => view === "day" ? date === day : date >= start && date <= end;
+  const matchesTeacher = (item) => !teacher || item.instructor === teacher;
+  const allEntries = sortSlots(s.slots.filter((item) => matchesTeacher(item) && inPeriod(item.day)));
+  const entries = allEntries.filter((item) => calendarMatch(s, item, status));
+  const cancelled = s.bookingHistory.filter((item) => matchesTeacher(item) && item.type === "cancelled" && inPeriod(item.day));
+  const historical = s.bookingHistory.filter((item) => matchesTeacher(item) &&
+    (status === "all" || (status === "booked" ? ["booked", "moved"].includes(item.type) : item.type === status)));
   const earliest = Math.min(9, ...entries.map((item) => Math.floor(minutesOfDay(item.at) / 60)));
   const latest = Math.max(17, ...entries.map((item) => Math.ceil((minutesOfDay(item.at) + item.minutes) / 60)));
-  const click = (slot) => slot.student ? open("abvLesson", slot.id) : slot.status === "free" && slot.day >= s.today ? open("abvAssign", slot.id) : null;
 
   function cell(slot, week = false) {
-    const canOpen = slot.student || (slot.status === "free" && slot.day >= s.today);
-    const label = student.get(slot.student) || ({ free: "Свободно", break: "Перерыв", blocked: "Личное время" }[slot.status] ?? "Занятие");
+    const canEdit = ["free", "blocked"].includes(slot.status) && isUpcomingSlot(s, slot);
+    const canOpen = slot.student || canEdit;
+    const label = student.get(slot.student) || ({ free: isUpcomingSlot(s, slot) ? "Свободно" : "Окно прошло", break: "Перерыв", blocked: "Закрыто" }[slot.status] ?? "Занятие");
     return el(canOpen ? "button" : "div", {
       type: canOpen ? "button" : undefined, key: slot.id, className: "abv-cal-event " + slot.status,
-      onClick: canOpen ? () => click(slot) : undefined,
+      onClick: canOpen ? () => open(slot.student ? "abvLesson" : "abvWindow", slot.id) : undefined,
       style: week ? undefined : {
         "--start": (minutesOfDay(slot.at) - earliest * 60) / 60, "--duration": slot.minutes / 60,
       },
@@ -97,31 +131,66 @@ export function AdminCalendar() {
     }, el("strong", null, label), el("small", null, range(slot) + (week ? " · " + staffNames.get(slot.instructor) : slot.student ? " · " + slot.place : "")));
   }
 
-  return el("div", { className: "abv-stack abv-desktop-page" },
-    el(Header, { title: "Общий календарь", subtitle: (view === "day" ? upperFirst(datestr(day)) : formatDate(start) + " — " + formatDate(end)) + " · " + (teacher ? staffNames.get(teacher) : "все инструкторы"),
-      actions: el(Button, { primary: true, onClick: () => open("newSlot", undefined, day) }, "Создать занятие") }),
-    el("div", { className: "abv-filterbar" },
-      el(Segments, { label: "Вид календаря", options: [["day", "День"], ["week", "Неделя"]], value: view, onChange: setView }),
-      el(Select, { label: "Инструктор", options: [["", "Все инструкторы"], ...s.instructors.map((item) => [item.id, item.name])], value: teacher, onChange: (event) => setTeacher(event.target.value) }),
-      el("div", { className: "abv-actions" },
-        el(Button, { quiet: true, icon: ChevronLeft, "aria-label": "Предыдущий период", onClick: () => setDay(addDays(day, view === "day" ? -1 : -7)) }),
-        el(Button, { quiet: true, onClick: () => setDay(s.today) }, "Сегодня"),
-        el(Button, { quiet: true, icon: ChevronRight, "aria-label": "Следующий период", onClick: () => setDay(addDays(day, view === "day" ? 1 : 7)) })),
-      el("input", { type: "date", "aria-label": "Дата календаря", value: day, onChange: (event) => event.target.value && setDay(event.target.value) }),
-    ),
-    view === "day" ? el("div", { className: "abv-calendar-wrap", tabIndex: 0, "aria-label": "Календарь инструкторов" },
-      el("div", { className: "abv-calendar", style: { "--cols": staff.length, "--rows": latest - earliest } },
-        el("div", { className: "abv-cal-column" }, el("div", { className: "abv-cal-head" }, "Время"),
-          Array.from({ length: latest - earliest }, (_, index) => el("div", { className: "abv-cal-hour abv-mono", key: index }, formatMinutes((earliest + index) * 60)))),
-        staff.map((item) => el("section", { key: item.id, className: "abv-cal-column" }, el("h2", { className: "abv-cal-head" }, item.name),
-          el("div", { className: "abv-cal-day" }, entries.filter((slot) => slot.instructor === item.id).map((slot) => cell(slot)))))),
-    ) : el("div", { className: "abv-calendar-wrap", tabIndex: 0, "aria-label": "Календарь на неделю" },
+  function calendarView() {
+    if (view === "week") return el("div", { className: "abv-calendar-wrap", tabIndex: 0, "aria-label": "Календарь на неделю" },
       el("div", { className: "abv-calendar-week" }, Array.from({ length: 7 }, (_, index) => {
         const date = addDays(start, index);
-        const items = entries.filter((slot) => slot.day === date && slot.status !== "free");
-        return el("section", { key: date, className: "abv-cal-column" }, el("h2", { className: "abv-cal-head" }, formatDate(date, { weekday: "short", day: "numeric", month: "short" })),
-          el("div", { className: "abv-cal-week-items" }, items.length ? items.map((slot) => cell(slot, true)) : el(Empty, null, "Без занятий")));
-      }))),
+        const items = entries.filter((slot) => slot.day === date);
+        return el("section", { key: date, className: "abv-cal-column" },
+          el("h2", { className: "abv-cal-head" }, formatDate(date, { weekday: "short", day: "numeric", month: "short" })),
+          el("div", { className: "abv-cal-week-items" }, items.length ? items.map((slot) => cell(slot, true)) : el(Empty, null, "Нет интервалов")));
+      })),
+    );
+    return el("div", { className: "abv-calendar-wrap", tabIndex: 0, "aria-label": "Календарь инструкторов" },
+      el("div", { className: "abv-calendar", style: { "--cols": staff.length, "--rows": latest - earliest } },
+        el("div", { className: "abv-cal-column" },
+          el("div", { className: "abv-cal-head" }, "Время"),
+          Array.from({ length: latest - earliest }, (_, index) =>
+            el("div", { className: "abv-cal-hour abv-mono", key: index }, formatMinutes((earliest + index) * 60)))),
+        staff.map((item) => el("section", { key: item.id, className: "abv-cal-column" },
+          el("h2", { className: "abv-cal-head" }, item.name),
+          el("div", { className: "abv-cal-day" }, entries.filter((slot) => slot.instructor === item.id).map((slot) => cell(slot))),
+        )),
+      ),
+    );
+  }
+
+  return el("div", { className: "abv-stack abv-desktop-page" },
+    el(Header, { title: "Общий календарь",
+      subtitle: (view === "day" ? upperFirst(datestr(day)) : view === "week" ? formatDate(start) + " — " + formatDate(end) : "История записей и отмен") +
+        " · " + (teacher ? staffNames.get(teacher) : "все инструкторы"),
+      actions: [
+        el(Button, { key: "availability", primary: true, onClick: () => open("abvAvailability", teacher || undefined, day) }, "Добавить свободное время"),
+        el(Button, { key: "correction", onClick: () => open("newSlot", undefined, day) }, "Создать занятие"),
+      ] }),
+    el("div", { className: "abv-filterbar" },
+      el(Segments, { label: "Вид календаря", options: [["day", "День"], ["week", "Неделя"], ["history", "История"]], value: view,
+        onChange: (next) => { setView(next); if (next === "history" && status === "free") setStatus("all"); } }),
+      el(Select, { label: "Инструктор", options: [["", "Все инструкторы"], ...s.instructors.map((item) => [item.id, item.name])], value: teacher, onChange: (event) => setTeacher(event.target.value) }),
+      el(Select, { label: "Статус занятия", value: status, options: view === "history" ? calendarStatuses.filter(([key]) => key !== "free") : calendarStatuses, onChange: (event) => setStatus(event.target.value) }),
+      view !== "history" && el(React.Fragment, null,
+        el("div", { className: "abv-actions" },
+          el(Button, { quiet: true, icon: ChevronLeft, "aria-label": "Предыдущий период", onClick: () => setDay(addDays(day, view === "day" ? -1 : -7)) }),
+          el(Button, { quiet: true, onClick: () => setDay(s.today) }, "Сегодня"),
+          el(Button, { quiet: true, icon: ChevronRight, "aria-label": "Следующий период", onClick: () => setDay(addDays(day, view === "day" ? 1 : 7)) })),
+        el("input", { type: "date", "aria-label": "Дата календаря", value: day, onChange: (event) => event.target.value && setDay(event.target.value) })),
+    ),
+    view === "history" ? el(CalendarHistory, { events: historical, student, staffNames })
+      : status !== "cancelled" && calendarView(),
+    view !== "history" && (status === "cancelled" || status === "all" && cancelled.length > 0) &&
+      el(React.Fragment, null, el(Subtitle, null, "Отмены за период"), el(CalendarHistory, { events: cancelled, student, staffNames })),
+    view !== "history" && status === "all" && el(React.Fragment, null,
+      el(Subtitle, null, "Загрузка инструкторов"),
+      el(Table, { label: "Загрузка инструкторов", columns: ["Инструктор", "Свободно", "Занято", "Завершено", "Загрузка"],
+        rows: staff.map((ins) => {
+          const slots = allEntries.filter((item) => item.instructor === ins.id);
+          const free = slots.filter((item) => item.status === "free");
+          const occupied = slots.filter((item) => ["booked", "started"].includes(item.status));
+          const done = slots.filter((item) => item.status === "done");
+          const taken = sum([...occupied, ...done], (item) => item.minutes);
+          const available = sum(free, (item) => item.minutes);
+          return { key: ins.id, cells: [ins.name, free.length, occupied.length, done.length, taken + available ? Math.round(taken / (taken + available) * 100) + "%" : "—"] };
+        }) })),
   );
 }
 

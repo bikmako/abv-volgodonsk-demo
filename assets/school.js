@@ -1,5 +1,5 @@
 import { ReactInterop } from "./runtime.js";
-import { upgradeDemo } from "./demo.js";
+import { upgradeDemo, upgradeAvailabilityDemo } from "./demo.js?v=abv3-2";
 
 const Mh = (c) => {
     let o;
@@ -89,7 +89,7 @@ const weekday = (c) => new Date(c + "T12:00:00").getDay(),
     started: "Идёт занятие",
     done: "Проведено",
     missed: "Пропуск",
-    blocked: "Личное время",
+    blocked: "Закрыто",
     break: "Перерыв",
   },
   roleLabels = {
@@ -261,11 +261,21 @@ function fitsHours(instructor, day, at, length) {
     (!hours.breakStart || end <= minutesOfDay(hours.breakStart) || start >= minutesOfDay(hours.breakEnd));
 }
 
+const slotStart = (slot) => +new Date(slot.day + "T" + slot.at);
+const isUpcomingSlot = (state, slot) => slotStart(slot) > +demoNow(state);
+
+function reservedMinutes(state, studentId, omit = []) {
+  return state.slots.filter((slot) =>
+    slot.student === studentId && !omit.includes(slot.id) && ["booked", "started"].includes(slot.status)
+  ).reduce((sum, slot) => sum + slot.minutes, 0);
+}
+
 function validateSlot(state, slot, omit = []) {
   const instructor = state.instructors.find((person) => person.id === slot.instructor && person.active);
   requireRule(instructor, "Инструктор недоступен");
   requireRule(validDay(slot.day) && slot.day >= state.today, "Выберите сегодняшнюю или будущую дату");
   requireRule(clockTime(slot.at), "Укажите время начала");
+  requireRule(isUpcomingSlot(state, slot), "Это время уже прошло");
   requireRule(Number.isInteger(slot.minutes) && slot.minutes >= 15 && slot.minutes <= 480, "Продолжительность — от 15 до 480 минут");
   requireRule(fitsHours(instructor, slot.day, slot.at, slot.minutes), "Время вне рабочего графика инструктора");
   const start = minutesOfDay(slot.at);
@@ -278,9 +288,7 @@ function validateSlot(state, slot, omit = []) {
   if (slot.student) {
     activeStudent(state, slot.student);
     requireRule(!overlaps.some((other) => other.student === slot.student), "У ученика уже есть занятие в это время");
-    const reserved = state.slots.filter((other) =>
-      !omit.includes(other.id) && other.student === slot.student && ["booked", "started"].includes(other.status)
-    ).reduce((sum, other) => sum + other.minutes, 0);
+    const reserved = reservedMinutes(state, slot.student, omit);
     requireRule(studentBalance(state, slot.student).leftMinutes >= reserved + slot.minutes, "Недостаточно свободных часов по договору");
   }
   requireRule(slot.place?.trim(), "Укажите место встречи");
@@ -307,137 +315,180 @@ function updateWorkingHours(state, id, range, day = "") {
   const inRange = (slot) => slot.instructor === id && slot.day >= state.today && (!day || slot.day === day);
   requireRule(!state.slots.some((slot) => inRange(slot) && ["booked", "started"].includes(slot.status) && !fitsHours(instructor, slot.day, slot.at, slot.minutes)), "Перенесите занятия, которые не входят в новую смену");
   state.slots = state.slots.filter((slot) => !inRange(slot) || slot.status !== "free" || fitsHours(instructor, slot.day, slot.at, slot.minutes));
-  for (let offset = 0; offset < (day ? 1 : 21); offset++) {
-    const date = day || addDays(state.today, offset);
-    const hours = workingHours(instructor, date);
-    if (!hours || !instructor.active) continue;
-    const duration = state.settings.duration;
-    const existing = state.slots.filter((slot) => slot.instructor === id && slot.day === date);
-    for (let min = minutesOfDay(hours.start); min + duration <= minutesOfDay(hours.end); min += duration) {
-      const at = formatMinutes(min);
-      if (!fitsHours(instructor, date, at, duration) || existing.some((slot) => minutesOfDay(slot.at) < min + duration && minutesOfDay(slot.at) + slot.minutes > min)) continue;
-      state.slots.push({ id: newId(), instructor: id, student: "", day: date, at, minutes: duration, status: "free", kind: "Город", place: instructor.place || instructor.branch + " филиал", waiting: [] });
-    }
+}
+
+function bookingEvent(state, slot, type, actor, previous) {
+  (state.bookingHistory ??= []).unshift({
+    id: newId(), type, actor, at: timestamp(), lessonId: slot.code || slot.id,
+    day: slot.day, time: slot.at, minutes: slot.minutes, actual: slot.actual,
+    instructor: slot.instructor, student: slot.student,
+    ...(previous && { previous }),
+  });
+}
+
+function createSlot(state, slot) {
+  requireRule(!state.slots.some((item) => item.id === slot.id), "Интервал уже существует");
+  validateSlot(state, slot);
+  state.slots.push(slot);
+  if (slot.student) {
+    bookingEvent(state, slot, "booked", "admin");
+    addNotice(state, slot.student, "Назначено занятие " + slot.day + " в " + slot.at);
   }
 }
 
-function createSlot(c, o) {
-  (requireRule(!c.slots.some((h) => h.id === o.id), "Интервал уже существует"),
-    validateSlot(c, o),
-    c.slots.push(o),
-    o.student &&
-      addNotice(c, o.student, "Назначено занятие " + o.day + " в " + o.at));
+function mayManageWindow(state, instructorId, actor) {
+  requireRule(actor === "admin" || actor === instructorId, "Можно изменять только своё расписание");
+  const instructor = state.instructors.find((item) => item.id === instructorId);
+  requireRule(instructor, "Инструктор не найден");
+  return instructor;
 }
 
-function bookSlot(c, o, h) {
-  const f = c.slots.find((r) => r.id === o);
-  (requireRule(f?.status === "free", "Интервал уже занят"),
-    validateSlot(
-      c,
-      {
-        ...f,
-        student: h,
-      },
-      [o],
-    ),
-    (f.status = "booked"),
-    (f.student = h),
-    (f.waiting = (f.waiting ?? []).filter((r) => r !== h)),
-    addNotice(c, f.instructor, "Новая запись на " + f.day + " в " + f.at),
-    addNotice(c, h, "Запись подтверждена · " + f.day + " в " + f.at));
+function availabilityPlan(state, instructorId, proposals) {
+  const instructor = state.instructors.find((item) => item.id === instructorId);
+  requireRule(instructor, "Инструктор не найден");
+  requireRule(proposals.length > 0 && proposals.length <= 672, "Выберите до 672 интервалов");
+  const draft = { ...state, slots: [...state.slots] };
+  return proposals.map(({ day, at, minutes, place, kind }) => {
+    const slot = {
+      day, at, minutes, place: place || instructor.place || instructor.branch + " филиал",
+      kind: kind || "Город", instructor: instructorId, student: "", status: "free", waiting: [],
+    };
+    try {
+      validateSlot(draft, slot);
+      draft.slots.push(slot);
+      return { slot };
+    } catch (issue) { return { slot, error: issue.message }; }
+  });
 }
 
-function releaseSlot(c, o) {
-  ((o.status = "free"), (o.student = ""));
-  delete o.actual;
-  delete o.comment;
-  for (const h of o.waiting ?? [])
-    addNotice(c, h, "Освободилось место " + o.day + " в " + o.at);
-  o.waiting = [];
+function publishAvailability(state, instructorId, proposals, actor, { skipConflicts = false } = {}) {
+  mayManageWindow(state, instructorId, actor);
+  const plan = availabilityPlan(state, instructorId, proposals);
+  const rejected = plan.filter((item) => item.error);
+  const ready = plan.filter((item) => !item.error);
+  requireRule(ready.length && (skipConflicts || !rejected.length), rejected[0]?.error || "Нет интервалов для добавления");
+  for (const { slot } of ready) createSlot(state, { ...slot, id: newId() });
+  return { added: ready.length, skipped: rejected.length };
 }
 
-function cancelSlot(c, o, h) {
-  const f = c.slots.find((m) => m.id === o);
-  (requireRule(
-    f?.status === "booked",
-    "Отменить можно запланированное занятие",
-  ),
-    c.students.some((student) => student.id === h) &&
-      (requireRule(f.student === h, "Выберите своё занятие"),
-      requireRule(
-        new Date(f.day + "T" + f.at).getTime() - demoNow(c).getTime() >=
-          c.settings.cancelHours * 36e5,
-        "Истёк срок самостоятельной отмены. Напишите администратору",
-      )));
-  const r = "Отменено занятие " + f.day + " в " + f.at;
-  for (const m of [f.instructor, f.student, "admin"]) addNotice(c, m, r);
-  (c.cancellations.unshift({
-    id: newId(),
-    day: f.day,
-    at: f.at,
-    lessonId: f.id,
-    minutes: f.minutes,
-    student: f.student,
-    instructor: f.instructor,
-  }),
-    releaseSlot(c, f));
+function copyAvailability(state, instructor, source, target, days) {
+  requireRule(validDay(source) && validDay(target) && [1, 7].includes(days), "Выберите исходную и целевую даты");
+  const sourceEnd = addDays(source, days - 1);
+  return sortSlots(state.slots.filter((slot) =>
+    slot.instructor === instructor && slot.day >= source && slot.day <= sourceEnd &&
+    ["free", "booked", "started", "done", "missed"].includes(slot.status) && !slot.closeOnCancel
+  )).map((slot) => {
+    const offset = Math.round((Date.parse(slot.day) - Date.parse(source)) / 86400000);
+    return { day: addDays(target, offset), at: slot.at, minutes: slot.minutes, place: slot.place, kind: slot.kind };
+  });
 }
 
-function moveSlot(c, o, h, f) {
-  const r = c.slots.find((p) => p.id === o),
-    m = c.slots.find((p) => p.id === h);
-  requireRule(
-    r?.status === "booked" && m?.status === "free",
-    "Выберите свободное время",
-  );
-  const b = r.student;
-  (c.students.some((student) => student.id === f) &&
-    (requireRule(r.student === f, "Выберите своё занятие"),
-    requireRule(
-      +new Date(r.day + "T" + r.at) - +demoNow(c) >=
-        c.settings.cancelHours * 36e5,
-      "Срок переноса истёк",
-    )),
-    validateSlot(
-      c,
-      {
-        ...m,
-        student: b,
-      },
-      [o, h],
-    ));
-  const v = new Set([r.instructor, m.instructor, b, "admin"]);
-  releaseSlot(c, r);
-  r.id = newId();
-  m.id = o;
-  bookSlot(c, o, b);
-  for (const p of v)
-    addNotice(c, p, "Занятие перенесено на " + m.day + " в " + m.at);
+function updateAvailability(state, id, actor, fields) {
+  const slot = state.slots.find((item) => item.id === id);
+  requireRule(slot, "Окошко уже недоступно");
+  mayManageWindow(state, slot.instructor, actor);
+  requireRule(["free", "blocked"].includes(slot.status) && !slot.student, "На это время уже записан ученик. Откройте карточку занятия.");
+  requireRule(isUpcomingSlot(state, slot), "Прошедшее окошко изменить нельзя");
+  if (fields === null) {
+    state.slots = state.slots.filter((item) => item.id !== id);
+    return;
+  }
+  const edited = { ...slot, day: fields.day, at: fields.at, minutes: fields.minutes, status: "free" };
+  validateSlot(state, edited, [id]);
+  Object.assign(slot, edited);
 }
 
-function startSlot(c, o) {
-  const h = c.slots.find((f) => f.id === o);
-  (requireRule(
-    h?.status === "booked" && h.day <= c.today,
-    "Начать можно сегодняшнее занятие",
-  ),
-    (h.status = "started"));
+function setReleasePolicy(state, id, actor, closeOnCancel) {
+  const slot = state.slots.find((item) => item.id === id);
+  requireRule(slot?.status === "booked" && isUpcomingSlot(state, slot), "Запись уже изменилась или занятие началось");
+  mayManageWindow(state, slot.instructor, actor);
+  slot.closeOnCancel = closeOnCancel;
 }
 
-function finishSlot(c, o, h, f) {
-  const r = c.slots.find((m) => m.id === o);
-  (requireRule(r?.status === "started", "Занятие должно быть начато"),
-    requireRule(
-      Number.isInteger(h) &&
-        h > 0 &&
-        h <= 480 &&
-        h <= studentBalance(c, r.student).leftMinutes,
-      "Проверьте фактическую продолжительность и остаток часов",
-    ),
-    (r.status = "done"),
-    (r.actual = h),
-    (r.comment = f),
-    addNotice(c, r.student, "Занятие завершено · " + h + " мин"));
+function bookSlot(state, id, student, actor) {
+  requireRule(actor === student || actor === "admin", "Ученик записывается самостоятельно");
+  const slot = state.slots.find((item) => item.id === id);
+  requireRule(slot?.status === "free", "Окошко уже занято или закрыто");
+  validateSlot(state, { ...slot, student }, [id]);
+  slot.status = "booked";
+  slot.student = student;
+  slot.waiting = (slot.waiting ?? []).filter((item) => item !== student);
+  bookingEvent(state, slot, "booked", actor);
+  addNotice(state, slot.instructor, "Новая запись на " + slot.day + " в " + slot.at);
+  addNotice(state, student, "Запись подтверждена · " + slot.day + " в " + slot.at);
+}
+
+function releaseSlot(state, slot) {
+  slot.status = slot.closeOnCancel ? "blocked" : "free";
+  if (slot.status === "free") {
+    for (const student of slot.waiting ?? [])
+      addNotice(state, student, "Освободилось место " + slot.day + " в " + slot.at);
+  }
+  slot.id = newId();
+  slot.student = "";
+  slot.waiting = [];
+  delete slot.actual;
+  delete slot.comment;
+  delete slot.code;
+  delete slot.closeOnCancel;
+}
+
+function mayChangeBooking(state, slot, actor) {
+  requireRule(slot?.status === "booked", "Изменить можно запланированное занятие");
+  if (actor === "admin") return;
+  requireRule(slot.student === actor, "Изменить запись может ученик или администратор");
+  const remaining = slotStart(slot) - +demoNow(state);
+  requireRule(remaining > 0 && remaining >= state.settings.cancelHours * 36e5,
+    "Срок самостоятельного изменения истёк. Напишите администратору.");
+}
+
+function cancelSlot(state, id, actor) {
+  const slot = state.slots.find((item) => item.id === id);
+  mayChangeBooking(state, slot, actor);
+  const message = "Отменено занятие " + slot.day + " в " + slot.at;
+  for (const person of [slot.instructor, slot.student, "admin"]) addNotice(state, person, message);
+  state.cancellations.unshift({
+    id: newId(), day: slot.day, at: slot.at, lessonId: slot.code || slot.id, minutes: slot.minutes,
+    student: slot.student, instructor: slot.instructor,
+  });
+  bookingEvent(state, slot, "cancelled", actor);
+  releaseSlot(state, slot);
+}
+
+function moveSlot(state, id, targetId, actor) {
+  const source = state.slots.find((item) => item.id === id);
+  const target = state.slots.find((item) => item.id === targetId);
+  mayChangeBooking(state, source, actor);
+  requireRule(target?.status === "free", "Выберите свободное окошко");
+  const previous = { day: source.day, time: source.at, instructor: source.instructor };
+  const student = source.student;
+  const code = source.code;
+  validateSlot(state, { ...target, student }, [id, targetId]);
+  releaseSlot(state, source);
+  Object.assign(target, { id, code, student, status: "booked", waiting: (target.waiting ?? []).filter((person) => person !== student) });
+  bookingEvent(state, target, "moved", actor, previous);
+  for (const person of new Set([previous.instructor, target.instructor, student, "admin"]))
+    addNotice(state, person, "Занятие перенесено на " + target.day + " в " + target.at);
+}
+
+function startSlot(state, id, actor = "admin") {
+  const slot = state.slots.find((item) => item.id === id);
+  requireRule(slot?.status === "booked" && slotStart(slot) <= +demoNow(state), "Время начала занятия ещё не наступило");
+  mayManageWindow(state, slot.instructor, actor);
+  slot.status = "started";
+}
+
+function finishSlot(state, id, actual, comment, actor = "admin") {
+  const slot = state.slots.find((item) => item.id === id);
+  requireRule(slot?.status === "started", "Занятие уже завершено или ещё не началось");
+  mayManageWindow(state, slot.instructor, actor);
+  const reserved = reservedMinutes(state, slot.student, [id]);
+  requireRule(Number.isInteger(actual) && actual > 0 && actual <= 480 &&
+    actual <= studentBalance(state, slot.student).leftMinutes - reserved,
+    "Проверьте фактическую продолжительность и остаток часов");
+  Object.assign(slot, { status: "done", actual, comment });
+  bookingEvent(state, slot, "done", actor);
+  addNotice(state, slot.student, "Занятие завершено · " + actual + " мин");
 }
 
 function recordPayment(c, o) {
@@ -826,6 +877,7 @@ async function updateState(c, o = !1) {
           (p.anchor ??= p.today),
           (p.today = dateKey(demoNow(p))),
           upgradeDemo(p, addDays, fresh),
+          upgradeAvailabilityDemo(p, addDays, fresh),
           c(p),
           refreshReminders(p),
           b.put(p, "v1"));
@@ -907,7 +959,14 @@ export {
   changeInstallment,
   workingHours,
   fitsHours,
+  isUpcomingSlot,
+  reservedMinutes,
   updateWorkingHours,
+  availabilityPlan,
+  publishAvailability,
+  copyAvailability,
+  updateAvailability,
+  setReleasePolicy,
   instructorLoad,
   timestamp,
   dailyRevenue,

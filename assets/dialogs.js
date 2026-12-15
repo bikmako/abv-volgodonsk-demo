@@ -1,13 +1,14 @@
 import { React, CalendarClock, CalendarDays } from "./runtime.js";
 import {
-  addDays, bookSlot, cancelSlot, changeInstallment, finishSlot, formatDate, moveSlot,
-  newId, recordPayment, requireRule, startSlot, studentBalance, updateWorkingHours, validDay,
-} from "./school.js?v=abv3-1";
+  addDays, bookSlot, cancelSlot, changeInstallment, demoNow, finishSlot, formatDate, isUpcomingSlot, moveSlot,
+  newId, recordPayment, requireRule, reservedMinutes, setReleasePolicy, startSlot, studentBalance, updateWorkingHours, validDay,
+} from "./school.js?v=abv3-2";
 import {
   el, useWorkspace, Button, Card, Field, Select, Row, Form, Notice, Empty,
   availableSlots, hours, money, range, statusPill, values,
-} from "./ui.js";
-import { LessonCard } from "./personal.js";
+} from "./ui.js?v=abv3-2";
+import { LessonCard } from "./personal.js?v=abv3-2";
+import { AvailabilityDialog } from "./availability.js?v=abv3-2";
 
 const methods = ["Наличные", "Карта", "Перевод"].map((method) => [method, method]);
 const isOwnLesson = (role, me, slot) => role === "admin" || (role === "instructor" ? slot.instructor === me : slot.student === me);
@@ -23,26 +24,35 @@ function LessonDialog({ Sheet, slot, kind }) {
   const student = s.students.find((person) => person.id === slot.student);
   if (!student || !isOwnLesson(role, me, slot)) return el(Sheet, { title: "Занятие недоступно" }, el(Empty));
   if (kind === "abvFinish") return el(Finish, { Sheet, slot, student });
-  if (kind === "abvMove") return el(Move, { Sheet, slot, student });
-  if (kind === "abvCancel") return el(Sheet, { title: "Отменить занятие" },
+  if (kind === "abvMove" && role === "admin") return el(Move, { Sheet, slot, student });
+  if (kind === "abvCancel" && role !== "instructor") return el(Sheet, { title: "Отменить занятие" },
     el(LessonCard, { slot, instructor, title: student.name }),
-    el("p", null, "Окно снова станет доступно. Остаток часов не изменится."),
+    el("p", null, slot.closeOnCancel ? "Инструктор закрыл это время для повторной записи. Остаток часов не изменится." : "Окно снова станет доступно. Остаток часов не изменится."),
     el(Form, { submit: "Подтвердить отмену", onSave: () => act((state) => {
       checkLesson(state, slot.id, role, me);
       cancelSlot(state, slot.id, me);
     }, "Занятие отменено") }),
   );
   const balance = studentBalance(s, student.id);
+  const canChange = role === "admin" || (role === "student" && isUpcomingSlot(s, slot) &&
+    +new Date(slot.day + "T" + slot.at) - +demoNow(s) >= s.settings.cancelHours * 3600000);
   return el(Sheet, { title: "Занятие по вождению" },
     el("p", { className: "abv-muted" }, (slot.code || (slot.id.startsWith("ВЖ-") ? slot.id : "")) + " · " + formatDate(slot.day)),
     el(LessonCard, { slot, instructor, title: role === "student" ? instructor?.name : student.name, showStatus: true }),
     role !== "student" && student.phone && el("a", { className: "button abv-phone-link", href: "tel:" + student.phone.replace(/[^+\d]/g, "") }, "Позвонить · " + student.phone),
     el(Card, { className: "abv-list" }, el(Row, { title: "Доступно часов", tail: el("strong", null, hours(balance.leftMinutes)) })),
     slot.status === "done" && el(Notice, { tone: "good" }, "Списано " + hours(slot.actual ?? slot.minutes)),
-    slot.status === "booked" && slot.day >= s.today && el(Card, { className: "abv-list" },
+    slot.status === "booked" && canChange && el(Card, { className: "abv-list" },
       el(Row, { icon: CalendarClock, title: "Перенести запись", detail: "Выбрать другое свободное время", onClick: () => role === "student" ? go("book", slot.id) : open("abvMove", slot.id) }),
       el(Row, { icon: CalendarDays, title: "Отменить запись", detail: "Освободить время в расписании", onClick: () => open("abvCancel", slot.id) })),
-    role !== "student" && ["booked", "started"].includes(slot.status) && slot.day <= s.today &&
+    slot.status === "booked" && role === "student" && !canChange &&
+      el(Notice, null, "Срок самостоятельного переноса или отмены истёк. Свяжитесь с администратором."),
+    slot.status === "booked" && role === "instructor" && el(React.Fragment, null,
+      el(Notice, { tone: "warn" }, slot.closeOnCancel ? "Ученик уже записан. При отмене это время останется закрытым." : "Ученик уже записан. Изменить время может ученик или администратор."),
+      isUpcomingSlot(s, slot) && el(Button, { onClick: () => act((state) => setReleasePolicy(state, slot.id, me, !slot.closeOnCancel),
+        slot.closeOnCancel ? "Окошко откроется после отмены" : "Окошко останется закрытым после отмены", false) },
+      slot.closeOnCancel ? "Открывать после отмены" : "Закрыть после отмены")),
+    role !== "student" && (slot.status === "started" || (slot.status === "booked" && !isUpcomingSlot(s, slot))) &&
       el(Button, { primary: true, className: "abv-full", onClick: () => open("abvFinish", slot.id) }, "Завершить занятие"),
   );
 }
@@ -52,15 +62,16 @@ function Finish({ Sheet, slot, student }) {
   const [actual, setActual] = React.useState(String(slot.minutes));
   const balance = studentBalance(s, student.id);
   const number = Number(actual);
-  const invalid = !Number.isInteger(number) || number <= 0 || number > Math.min(balance.leftMinutes, 480);
+  const maximum = Math.min(480, balance.leftMinutes - reservedMinutes(s, student.id, [slot.id]));
+  const invalid = !Number.isInteger(number) || number <= 0 || number > maximum;
   return el(Sheet, { title: "Завершить занятие" },
     el("p", { className: "abv-muted" }, student.name + " · " + (slot.code || slot.id)),
     el(Card, { className: "abv-list" }, el(Row, { title: "Начало", tail: slot.at }), el(Row, { title: "Запланировано", tail: hours(slot.minutes) })),
     el(Form, { submit: "Завершить и списать", disabled: invalid, onSave: (form) => act((state) => {
       const current = checkLesson(state, slot.id, role, me);
       requireRule(role !== "student", "Завершение доступно инструктору");
-      if (current.status === "booked") startSlot(state, current.id);
-      finishSlot(state, current.id, number, values(form, "comment"));
+      if (current.status === "booked") startSlot(state, current.id, me);
+      finishSlot(state, current.id, number, values(form, "comment"), me);
     }, "Занятие завершено · списано " + hours(number)) },
     el(Field, { label: "Фактическая продолжительность, мин" },
       el("input", { type: "number", min: 1, max: 480, step: 1, required: true, value: actual, onChange: (event) => setActual(event.target.value) })),
@@ -112,7 +123,7 @@ function Assign({ Sheet }) {
     picked && el(Notice, null, "Свободный интервал · " + formatDate(picked.day) + ", " + range(picked)),
     el(Form, { submit: "Записать ученика", disabled: !student || !target, onSave: () => act((state) => {
       requireRule(role === "admin" || state.slots.find((item) => item.id === slotId)?.instructor === me, "Выберите своё свободное окно");
-      bookSlot(state, slotId, student);
+      bookSlot(state, slotId, student, me);
     }, "Ученик записан") },
     el(Field, { label: "Ученик" }, el(Select, {
       value: student, onChange: (event) => setStudent(event.target.value),
@@ -220,8 +231,9 @@ function Installment({ Sheet }) {
 export function WorkspaceDialog({ Sheet }) {
   const { s, me, role, dialog } = useWorkspace();
   const kind = dialog.kind;
+  if (["abvAvailability", "abvCopyWindows", "abvWindow", "abvDeleteWindow"].includes(kind)) return el(AvailabilityDialog, { Sheet });
   if (kind === "abvHours") return el(WorkHours, { Sheet });
-  if (kind === "abvAssign") return role !== "student" && el(Assign, { Sheet });
+  if (kind === "abvAssign") return role === "admin" && el(Assign, { Sheet });
   if (kind === "abvPay") return role === "admin" && el(AcceptPayment, { Sheet });
   if (kind === "abvExpense") return role === "admin" && el(Expense, { Sheet });
   if (kind === "abvInstallment") return role === "admin" && el(Installment, { Sheet });
